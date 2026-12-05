@@ -1,0 +1,55 @@
+# Secrets & runtime state (never commit)
+*.pfx
+*.dpapi
+*.pem
+*.key
+*.jks
+*.keystore
+phones.json
+pairing.json
+
+# C++ / CMake / Visual Studio (credential-provider)
+credential-provider/build/
+CMakeFiles/
+CMakeCache.txt
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.sln
+*.dir/
+*.dll
+*.exe
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.idb
+
+# .NET (service & service.Tests)
+bin/
+obj/
+TestResults/
+.vs/
+*.user
+*.suo
+
+# Android / Gradle
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+# Keep Gradle wrapper jar
+!android/gradle/wrapper/gradle-wrapper.jar
+
+# IDE & OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

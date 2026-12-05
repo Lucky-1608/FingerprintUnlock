@@ -1,0 +1,4 @@
+LIBRARY PhoneUnlockProvider
+EXPORTS
+    DllCanUnloadNow     PRIVATE
+    DllGetClassObject   PRIVATE
