@@ -1,20 +1,26 @@
 package com.fingerprintunlock.app
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -24,14 +30,26 @@ import com.journeyapps.barcodescanner.ScanOptions
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
+    companion object {
+        @Volatile
+        var activeInstance: MainActivity? = null
+    }
+
     private val io = Executors.newSingleThreadExecutor()
     private var closeAfterAction = false
+    @Volatile private var promptInFlight = false
     private lateinit var statusText: TextView
     private lateinit var pcLabel: TextView
+    private lateinit var autoPromptCheck: CheckBox
+    private lateinit var overlayPermBtn: Button
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
     private lateinit var fpInput: EditText
     private lateinit var codeInput: EditText
+
+    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        syncListenerService()
+    }
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val contents = result.contents?.trim()
@@ -53,6 +71,7 @@ class MainActivity : AppCompatActivity() {
         buildUi()
         handleDeepLink(intent)
         refreshPairedState()
+        syncListenerService()
         if (intent?.getBooleanExtra("auto_unlock", false) == true && loadPairedPc() != null) {
             closeAfterAction = true
             startBiometricAction(isLock = false)
@@ -60,6 +79,24 @@ class MainActivity : AppCompatActivity() {
             closeAfterAction = true
             startBiometricAction(isLock = true)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activeInstance = this
+        updateOverlayButtonVisibility()
+    }
+
+    override fun onPause() {
+        if (activeInstance === this) activeInstance = null
+        super.onPause()
+    }
+
+    fun onPushUnlockRequest() {
+        if (promptInFlight || loadPairedPc() == null) return
+        closeAfterAction = false
+        setStatus("PC Lock Screen detected — scan fingerprint to unlock…")
+        startBiometricAction(isLock = false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -129,6 +166,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        autoPromptCheck = CheckBox(this).apply {
+            text = "Auto-prompt fingerprint when PC wakes / locks"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            isChecked = isAutoPromptEnabled()
+            setPadding(8, 24, 8, 8)
+            setOnCheckedChangeListener { _, checked ->
+                getSharedPreferences("unlock", Context.MODE_PRIVATE).edit()
+                    .putBoolean("auto_prompt", checked).apply()
+                if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    syncListenerService()
+                }
+            }
+        }
+
+        overlayPermBtn = Button(this).apply {
+            text = "Allow Auto-Popup Over Other Apps (Optional)"
+            textSize = 13f
+            setTextColor(Color.parseColor("#38BDF8"))
+            setBackgroundColor(Color.parseColor("#111827"))
+            setOnClickListener {
+                val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                startActivity(i)
+            }
+        }
+        updateOverlayButtonVisibility()
+
         val pairHeading = TextView(this).apply {
             text = "Pair a Windows PC (run --pair on PC)"
             textSize = 15f
@@ -192,6 +259,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 getSharedPreferences("unlock", Context.MODE_PRIVATE).edit().clear().apply()
                 BiometricKeyManager.deleteKey()
+                UnlockListenerService.stop(this@MainActivity)
                 refreshPairedState()
                 setStatus("Unpaired PC and cleared fingerprint key.")
             }
@@ -202,6 +270,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(statusText)
         root.addView(unlockBtn)
         root.addView(lockBtn)
+        root.addView(autoPromptCheck)
+        root.addView(overlayPermBtn)
         root.addView(pairHeading)
         root.addView(scanQrBtn)
         root.addView(pasteUriBtn)
@@ -284,6 +354,7 @@ class MainActivity : AppCompatActivity() {
                     savePairedPc(pc)
                     runOnUiThread {
                         refreshPairedState()
+                        syncListenerService()
                         setStatus("Paired with ${pc.name}!")
                     }
                 }.onFailure { err ->
@@ -330,6 +401,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startBiometricAction(isLock: Boolean) {
+        if (promptInFlight) return
         val pc = loadPairedPc()
         if (pc == null) {
             setStatus("Pair your PC first.")
@@ -341,6 +413,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        promptInFlight = true
         setStatus("Requesting challenge from ${pc.name}…")
         io.execute {
             var activePc = pc
@@ -364,6 +437,7 @@ class MainActivity : AppCompatActivity() {
             val finalPc = activePc
             challengeRes.onFailure { err ->
                 runOnUiThread {
+                    promptInFlight = false
                     closeAfterAction = false
                     setStatus("PC unreachable: ${err.message}")
                 }
@@ -379,6 +453,7 @@ class MainActivity : AppCompatActivity() {
         val sig = try {
             BiometricKeyManager.initSignatureForBiometricPrompt()
         } catch (e: Exception) {
+            promptInFlight = false
             setStatus("Fingerprint key invalidated — re-pair PC (${e.message})")
             return
         }
@@ -388,7 +463,10 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    val authedSig = result.cryptoObject?.signature ?: return
+                    val authedSig = result.cryptoObject?.signature ?: run {
+                        promptInFlight = false
+                        return
+                    }
                     setStatus("Fingerprint verified! ${verb}ing ${pc.name}…")
                     io.execute {
                         try {
@@ -402,6 +480,7 @@ class MainActivity : AppCompatActivity() {
                             submitRes
                                 .onSuccess {
                                     runOnUiThread {
+                                        promptInFlight = false
                                         setStatus("$verbPast ${pc.name}!")
                                         if (closeAfterAction) {
                                             closeAfterAction = false
@@ -412,12 +491,14 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 .onFailure { err ->
                                     runOnUiThread {
+                                        promptInFlight = false
                                         closeAfterAction = false
                                         setStatus("$verb failed: ${err.message}")
                                     }
                                 }
                         } catch (e: Exception) {
                             runOnUiThread {
+                                promptInFlight = false
                                 closeAfterAction = false
                                 setStatus("Signing error: ${e.message}")
                             }
@@ -426,6 +507,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    promptInFlight = false
                     closeAfterAction = false
                     setStatus("Cancelled: $errString")
                 }
@@ -467,6 +549,22 @@ class MainActivity : AppCompatActivity() {
             hostInput.setText(pc.host)
             portInput.setText(pc.port.toString())
         }
+    }
+
+    private fun isAutoPromptEnabled(): Boolean =
+        getSharedPreferences("unlock", Context.MODE_PRIVATE).getBoolean("auto_prompt", true)
+
+    private fun syncListenerService() {
+        if (loadPairedPc() != null && isAutoPromptEnabled()) {
+            UnlockListenerService.start(this)
+        } else {
+            UnlockListenerService.stop(this)
+        }
+    }
+
+    private fun updateOverlayButtonVisibility() {
+        if (!::overlayPermBtn.isInitialized) return
+        overlayPermBtn.visibility = if (Settings.canDrawOverlays(this)) View.GONE else View.VISIBLE
     }
 
     private fun setStatus(msg: String) { statusText.text = msg }

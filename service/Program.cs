@@ -101,6 +101,8 @@ var builder = WebApplication.CreateBuilder(args);
 if (!args.Contains("--console"))
     builder.Host.UseWindowsService();
 
+builder.Services.AddSingleton<PhoneEventHub>();
+builder.Services.AddHostedService<LockScreenWatcher>();
 builder.Services.AddHostedService(sp =>
     new MdnsAdvertiser(fp, CryptoStore.DefaultPort, sp.GetRequiredService<ILogger<MdnsAdvertiser>>()));
 
@@ -110,6 +112,7 @@ builder.WebHost.ConfigureKestrel(k =>
 });
 
 var app = builder.Build();
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(25) });
 
 app.MapGet("/api/status", () => Results.Json(new
 {
@@ -153,6 +156,26 @@ app.MapPost("/api/lock/verify", (VerifyReq req) =>
 
     var (ok, lockErr) = SessionLocker.LockActiveSession();
     return ok ? Results.Json(new { ok = true }) : Results.Json(new { ok = false, error = lockErr }, statusCode: 409);
+});
+
+app.Map("/api/events", async (HttpContext ctx, PhoneEventHub hub) =>
+{
+    if (!ctx.WebSockets.IsWebSocketRequest)
+    {
+        ctx.Response.StatusCode = 400;
+        return;
+    }
+
+    var phoneId = ctx.Request.Query["phoneId"].ToString();
+    var known = store.Phones.Any(p => string.Equals(p.Id, phoneId, StringComparison.Ordinal));
+    if (!known)
+    {
+        ctx.Response.StatusCode = 401;
+        return;
+    }
+
+    using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+    await hub.HandleClientAsync(phoneId, ws, ctx.RequestAborted);
 });
 
 app.Run();

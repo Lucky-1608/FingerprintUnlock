@@ -73,19 +73,21 @@ object UnlockClient {
         return JSONObject(text)
     }
 
-    private fun pinnedSslContext(expectedHex: String): SSLContext {
-        val tm = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-                val cert = chain.firstOrNull() ?: throw CertificateException("No server certificate")
-                val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-                val hex = digest.joinToString("") { "%02x".format(it) }
-                if (!hex.equals(expectedHex, ignoreCase = true)) {
-                    throw CertificateException("TLS fingerprint mismatch")
-                }
+    fun pinnedTrustManager(expectedHex: String): X509TrustManager = object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+            val cert = chain.firstOrNull() ?: throw CertificateException("No server certificate")
+            val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+            val hex = digest.joinToString("") { "%02x".format(it) }
+            if (!hex.equals(expectedHex, ignoreCase = true)) {
+                throw CertificateException("TLS fingerprint mismatch")
             }
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    fun pinnedSslContext(expectedHex: String): SSLContext {
+        val tm = pinnedTrustManager(expectedHex)
         return SSLContext.getInstance("TLS").apply {
             init(null, arrayOf<TrustManager>(tm), SecureRandom())
         }
