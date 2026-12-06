@@ -1,4 +1,6 @@
+using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using FingerprintUnlock.Service;
 using Xunit;
 
@@ -151,5 +153,35 @@ public sealed class CryptoStoreTests : IDisposable
             Assert.Equal(1, store.RemoveAllPhones());
             Assert.Empty(store.Phones);
         }
+    }
+
+    [Fact]
+    public void MdnsAdvertiser_BuildsValidAnnouncement_AndMatchesQueries()
+    {
+        var instance = "MyPC._fingerprintunlock._tcp.local";
+        var host = "MyPC.local";
+        var packet = MdnsAdvertiser.BuildAnnouncementPacket(
+            instance, host, "MyPC", "0123456789abcdef", 9842, IPAddress.Parse("192.168.1.50"));
+
+        // Header: Flags = 0x8400 (authoritative response), ANCOUNT = 4
+        Assert.Equal(0x84, packet[2]);
+        Assert.Equal(0x00, packet[3]);
+        Assert.Equal(4, packet[7]);
+        // Response packet must not be treated as a query
+        Assert.False(MdnsAdvertiser.IsMatchingQuery(packet, instance, host));
+
+        // Build a minimal DNS query for _fingerprintunlock._tcp.local
+        using var q = new MemoryStream();
+        q.Write(new byte[] { 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 }); // QDCOUNT=1
+        foreach (var label in MdnsAdvertiser.ServiceType.Split('.'))
+        {
+            var b = Encoding.ASCII.GetBytes(label);
+            q.WriteByte((byte)b.Length);
+            q.Write(b);
+        }
+        q.WriteByte(0);
+        q.Write(new byte[] { 0, 12, 0, 1 }); // QTYPE=PTR, QCLASS=IN
+
+        Assert.True(MdnsAdvertiser.IsMatchingQuery(q.ToArray(), instance, host));
     }
 }

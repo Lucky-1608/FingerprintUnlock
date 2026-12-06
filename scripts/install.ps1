@@ -40,10 +40,14 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item -Path (Join-Path (Split-Path $ServiceExe -Parent) '*') -Destination $InstallDir -Recurse -Force
 $TargetExe = Join-Path $InstallDir 'FingerprintUnlockService.exe'
 New-Service -Name $ServiceName -BinaryPathName "`"$TargetExe`"" -DisplayName 'FingerprintUnlock Service' -StartupType Automatic | Out-Null
+sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
 
-Write-Host "[4/4] Opening Private firewall rule for TCP 9842..."
+Write-Host "[4/4] Opening Private firewall rules for TCP 9842 (HTTPS) and UDP 5353 (mDNS)..."
 if (-not (Get-NetFirewallRule -DisplayName 'FingerprintUnlock HTTPS (9842)' -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule -DisplayName 'FingerprintUnlock HTTPS (9842)' -Direction Inbound -Protocol TCP -LocalPort 9842 -Profile Private -Action Allow | Out-Null
+}
+if (-not (Get-NetFirewallRule -DisplayName 'FingerprintUnlock mDNS (5353)' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName 'FingerprintUnlock mDNS (5353)' -Direction Inbound -Protocol UDP -LocalPort 5353 -Profile Private -Action Allow | Out-Null
 }
 
 Start-Service -Name $ServiceName

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.ServiceProcess;
 using System.Text;
 using FingerprintUnlock.Service;
+using QRCoder;
 
 var store = new CryptoStore();
 
@@ -72,13 +73,22 @@ if (args.Contains("--pair"))
 {
     var session = store.BeginPairing(300);
     var ip = LocalLanIp();
+    var uri = $"phoneunlock://pair?host={ip}&port={CryptoStore.DefaultPort}&fp={fp}&code={session.Code}";
+
     Console.WriteLine("=== FingerprintUnlock Pairing ===");
+    try
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        Console.WriteLine(RenderCompactQr(uri));
+    }
+    catch { /* Fallback to text details only */ }
+
     Console.WriteLine($"Host:        {ip}");
     Console.WriteLine($"Port:        {CryptoStore.DefaultPort}");
     Console.WriteLine($"Fingerprint: {fp}");
     Console.WriteLine($"Code:        {session.Code}");
-    Console.WriteLine($"URI:         phoneunlock://pair?host={ip}&port={CryptoStore.DefaultPort}&fp={fp}&code={session.Code}");
-    Console.WriteLine("Enter these details (or paste the URI) in the Android FingerprintUnlock app within 5 minutes.");
+    Console.WriteLine($"URI:         {uri}");
+    Console.WriteLine("Scan the QR code (or enter these details) in the Android FingerprintUnlock app within 5 minutes.");
     if (!IsServiceRunning("FingerprintUnlockService"))
     {
         Console.WriteLine("\nNote: FingerprintUnlockService is not currently running.");
@@ -90,6 +100,9 @@ if (args.Contains("--pair"))
 var builder = WebApplication.CreateBuilder(args);
 if (!args.Contains("--console"))
     builder.Host.UseWindowsService();
+
+builder.Services.AddHostedService(sp =>
+    new MdnsAdvertiser(fp, CryptoStore.DefaultPort, sp.GetRequiredService<ILogger<MdnsAdvertiser>>()));
 
 builder.WebHost.ConfigureKestrel(k =>
 {
@@ -133,6 +146,15 @@ app.MapPost("/api/unlock/verify", async (VerifyReq req, CancellationToken ct) =>
     return ok ? Results.Json(new { ok = true }) : Results.Json(new { ok = false, error = pipeErr }, statusCode: 409);
 });
 
+app.MapPost("/api/lock/verify", (VerifyReq req) =>
+{
+    var (valid, err) = store.VerifySignedChallenge(req.PhoneId, req.Nonce, req.Signature);
+    if (!valid) return Results.Json(new { ok = false, error = err }, statusCode: 401);
+
+    var (ok, lockErr) = SessionLocker.LockActiveSession();
+    return ok ? Results.Json(new { ok = true }) : Results.Json(new { ok = false, error = lockErr }, statusCode: 409);
+});
+
 app.Run();
 
 static string ReadPassword()
@@ -157,6 +179,34 @@ static string LocalLanIp()
         return (s.LocalEndPoint as IPEndPoint)?.Address.ToString() ?? "127.0.0.1";
     }
     catch { return "127.0.0.1"; }
+}
+
+static string RenderCompactQr(string payload)
+{
+    using var gen = new QRCodeGenerator();
+    using var data = gen.CreateQrCode(payload, QRCodeGenerator.ECCLevel.L);
+    var matrix = data.ModuleMatrix;
+    var size = matrix.Count;
+    var sb = new StringBuilder();
+    // Render 2 rows per line using Unicode half-block characters (inverted for dark terminals)
+    for (int y = 0; y < size; y += 2)
+    {
+        for (int x = 0; x < size; x++)
+        {
+            bool top = matrix[y][x];
+            bool bottom = (y + 1 < size) && matrix[y + 1][x];
+            // Light background (white quiet zone) + dark modules works reliably for phone cameras on dark PowerShell
+            sb.Append((top, bottom) switch
+            {
+                (true, true) => ' ',
+                (true, false) => '▄',
+                (false, true) => '▀',
+                (false, false) => '█',
+            });
+        }
+        sb.AppendLine();
+    }
+    return sb.ToString();
 }
 
 static bool IsServiceRunning(string serviceName)

@@ -16,8 +16,9 @@ Write-Host "[2/4] Unregistering Windows Credential Provider registry keys..."
 Remove-Item -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$Clsid" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path "HKLM:\SOFTWARE\Classes\CLSID\$Clsid" -Recurse -Force -ErrorAction SilentlyContinue
 
-Write-Host "[3/4] Removing firewall rule and program files..."
+Write-Host "[3/4] Removing firewall rules and program files..."
 Remove-NetFirewallRule -DisplayName 'FingerprintUnlock HTTPS (9842)' -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'FingerprintUnlock mDNS (5353)' -ErrorAction SilentlyContinue
 Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path $DataDir -Recurse -Force -ErrorAction SilentlyContinue
 

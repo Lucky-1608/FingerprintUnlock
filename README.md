@@ -5,8 +5,8 @@ Unlock your Windows 10/11 PC using your Android phone's hardware fingerprint sen
 ## Architecture
 
 1. **`credential-provider/` (C++ Win32 COM DLL):** Official Windows Credential Provider v2 (`ICredentialProvider` + `ICredentialProviderSetUserArray` + `ICredentialProviderCredential2`) (`PhoneUnlockProvider.dll`) loaded by `LogonUI.exe` on the Lock Screen. Listens on `\\.\pipe\PhoneUnlock` with a strict `SYSTEM`/`Administrators`-only DACL and zeroes credentials from memory immediately after submitting `KERB_INTERACTIVE_UNLOCK_LOGON`.
-2. **`service/` (.NET Windows Service):** Runs continuously (including while Windows is locked), serves pinned-TLS HTTPS on TCP `9842`, stores your Windows credentials with **LocalMachine DPAPI**, issues single-use 20-second random nonces, verifies Android Keystore **ECDSA P-256** signatures, and signals the Credential Provider over the Named Pipe.
-3. **`android/` (Standalone Kotlin App):** Generates a hardware-backed ECDSA P-256 key in `AndroidKeyStore` (`setUserAuthenticationRequired(true)`), authenticates with `BiometricPrompt.CryptoObject` on every unlock, pins the PC's exact SHA-256 TLS fingerprint, and includes an Android **Quick Settings Tile** (`Unlock PC`).
+2. **`service/` (.NET Windows Service):** Runs continuously (including while Windows is locked), serves pinned-TLS HTTPS on TCP `9842`, advertises `_fingerprintunlock._tcp.local.` over **mDNS** (UDP `5353`) for zero-config IP discovery, stores your Windows credentials with **LocalMachine DPAPI**, issues single-use 20-second random nonces, verifies Android Keystore **ECDSA P-256** signatures, prints a scannable **QR code** during `--pair`, supports remote **Lock PC**, and signals the Credential Provider over the Named Pipe.
+3. **`android/` (Standalone Kotlin App):** Generates a hardware-backed ECDSA P-256 key in `AndroidKeyStore` (`setUserAuthenticationRequired(true)`), authenticates with `BiometricPrompt.CryptoObject` on every unlock/lock, pins the PC's exact SHA-256 TLS fingerprint, supports **QR code pairing**, **mDNS auto-discovery**, and includes Android **Quick Settings Tiles** (`Unlock PC` and `Lock PC`).
 
 ---
 
@@ -45,11 +45,11 @@ Install `android\app\build\outputs\apk\debug\app-debug.apk` on your Android phon
 # 2. Enroll your Windows username & password (encrypted via LocalMachine DPAPI)
 & "$env:ProgramFiles\FingerprintUnlock\FingerprintUnlockService.exe" --enroll-windows
 
-# 3. Pair your phone (works while the service is running; displays Host, Port, TLS Fingerprint, Code, and URI)
+# 3. Pair your phone (works while the service is running; displays a scannable QR code plus Host, Port, TLS Fingerprint, Code, and URI)
 & "$env:ProgramFiles\FingerprintUnlock\FingerprintUnlockService.exe" --pair
 ```
 
-Enter the displayed Host, Port, Fingerprint, and Code (or tap **Paste Pairing URI from Clipboard**) in the **FingerprintUnlock** Android app and tap **Pair PC & Enroll Fingerprint Key**. Lock your PC (`Win+L`), tap **Unlock PC with Fingerprint** (or use the Quick Settings tile), and scan your finger!
+Tap **Scan QR Code** (or paste the URI / enter the details) in the **FingerprintUnlock** Android app to pair. Lock your PC (`Win+L` or tap **Lock PC** on your phone), then tap **Unlock PC with Fingerprint** (or use the Quick Settings tiles) and scan your finger! If your PC's Wi-Fi IP changes, the app automatically rediscovers it via mDNS.
 
 ## Manage Paired Phones (Administrator)
 ```powershell

@@ -47,6 +47,15 @@ object UnlockClient {
         if (!res.optBoolean("ok", false)) error(res.optString("error", "Unlock rejected"))
     }
 
+    fun submitSignedLock(pc: PairedPc, nonce: ByteArray, signatureBytes: ByteArray): Result<Unit> = runCatching {
+        val body = JSONObject()
+            .put("phoneId", pc.phoneId)
+            .put("nonce", Base64.encodeToString(nonce, Base64.NO_WRAP))
+            .put("signature", Base64.encodeToString(signatureBytes, Base64.NO_WRAP))
+        val res = postJson(pc.host, pc.port, pc.fingerprint, "/api/lock/verify", body)
+        if (!res.optBoolean("ok", false)) error(res.optString("error", "Lock rejected"))
+    }
+
     private fun postJson(host: String, port: Int, expectedFp: String, path: String, payload: JSONObject): JSONObject {
         val conn = (URL("https://$host:$port$path").openConnection() as HttpsURLConnection).apply {
             sslSocketFactory = pinnedSslContext(expectedFp.lowercase()).socketFactory

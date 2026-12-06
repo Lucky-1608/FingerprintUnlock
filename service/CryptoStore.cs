@@ -33,7 +33,7 @@ public sealed class CryptoStore
     {
         DataDir = dataDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FingerprintUnlock");
         Directory.CreateDirectory(DataDir);
-        RestrictDirectory(DataDir);
+        if (dataDir is null) RestrictDirectory(DataDir);
     }
 
     public X509Certificate2 LoadOrCreateCert()

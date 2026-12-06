@@ -19,11 +19,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
     private val io = Executors.newSingleThreadExecutor()
-    private var closeAfterUnlock = false
+    private var closeAfterAction = false
     private lateinit var statusText: TextView
     private lateinit var pcLabel: TextView
     private lateinit var hostInput: EditText
@@ -31,14 +33,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fpInput: EditText
     private lateinit var codeInput: EditText
 
+    private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents?.trim()
+        if (contents.isNullOrEmpty()) {
+            setStatus("QR scan cancelled.")
+            return@registerForActivityResult
+        }
+        val uri = try { Uri.parse(contents) } catch (_: Exception) { null }
+        if (uri != null && applyPairingUri(uri)) {
+            setStatus("QR code scanned! Pairing…")
+            pairPc()
+        } else {
+            setStatus("Scanned QR code is not a FingerprintUnlock pairing URI.")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
         handleDeepLink(intent)
         refreshPairedState()
         if (intent?.getBooleanExtra("auto_unlock", false) == true && loadPairedPc() != null) {
-            closeAfterUnlock = true
-            startFingerprintUnlock()
+            closeAfterAction = true
+            startBiometricAction(isLock = false)
+        } else if (intent?.getBooleanExtra("auto_lock", false) == true && loadPairedPc() != null) {
+            closeAfterAction = true
+            startBiometricAction(isLock = true)
         }
     }
 
@@ -46,8 +66,11 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         handleDeepLink(intent)
         if (intent.getBooleanExtra("auto_unlock", false) && loadPairedPc() != null) {
-            closeAfterUnlock = true
-            startFingerprintUnlock()
+            closeAfterAction = true
+            startBiometricAction(isLock = false)
+        } else if (intent.getBooleanExtra("auto_lock", false) && loadPairedPc() != null) {
+            closeAfterAction = true
+            startBiometricAction(isLock = true)
         }
     }
 
@@ -88,7 +111,22 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#2563EB"))
             setPadding(32, 36, 32, 36)
-            setOnClickListener { startFingerprintUnlock() }
+            setOnClickListener {
+                closeAfterAction = false
+                startBiometricAction(isLock = false)
+            }
+        }
+
+        val lockBtn = Button(this).apply {
+            text = "Lock PC"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#334155"))
+            setPadding(32, 28, 32, 28)
+            setOnClickListener {
+                closeAfterAction = false
+                startBiometricAction(isLock = true)
+            }
         }
 
         val pairHeading = TextView(this).apply {
@@ -111,6 +149,13 @@ class MainActivity : AppCompatActivity() {
         fpInput = field("TLS SHA-256 Fingerprint")
         codeInput = field("One-time Pairing Code")
 
+        val scanQrBtn = Button(this).apply {
+            text = "Scan QR Code"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0EA5E9"))
+            setOnClickListener { launchQrScanner() }
+        }
+
         val pasteUriBtn = Button(this).apply {
             text = "Paste Pairing URI from Clipboard"
             setTextColor(Color.parseColor("#38BDF8"))
@@ -123,6 +168,13 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#1E293B"))
             setOnClickListener { pairPc() }
+        }
+
+        val findPcBtn = Button(this).apply {
+            text = "Find PC on Wi-Fi (Auto-Discover IP)"
+            setTextColor(Color.parseColor("#38BDF8"))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setOnClickListener { discoverPairedPcOnWifi() }
         }
 
         val updateHostBtn = Button(this).apply {
@@ -149,13 +201,16 @@ class MainActivity : AppCompatActivity() {
         root.addView(pcLabel)
         root.addView(statusText)
         root.addView(unlockBtn)
+        root.addView(lockBtn)
         root.addView(pairHeading)
+        root.addView(scanQrBtn)
         root.addView(pasteUriBtn)
         root.addView(hostInput)
         root.addView(portInput)
         root.addView(fpInput)
         root.addView(codeInput)
         root.addView(pairBtn)
+        root.addView(findPcBtn)
         root.addView(updateHostBtn)
         root.addView(forgetBtn)
 
@@ -240,7 +295,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startFingerprintUnlock() {
+    private fun launchQrScanner() {
+        val opts = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Scan the QR code printed by --pair on your PC")
+            setBeepEnabled(false)
+            setOrientationLocked(false)
+        }
+        qrLauncher.launch(opts)
+    }
+
+    private fun discoverPairedPcOnWifi() {
+        val pc = loadPairedPc()
+        if (pc == null) {
+            setStatus("Pair your PC first.")
+            return
+        }
+        setStatus("Searching Wi-Fi for ${pc.name}…")
+        io.execute {
+            val discovered = MdnsDiscovery.findPc(this, pc.fingerprint)
+            runOnUiThread {
+                if (discovered != null) {
+                    val updated = pc.copy(host = discovered.host, port = discovered.port)
+                    savePairedPc(updated)
+                    hostInput.setText(updated.host)
+                    portInput.setText(updated.port.toString())
+                    refreshPairedState()
+                    setStatus("Found ${pc.name} at ${updated.host}:${updated.port}!")
+                } else {
+                    setStatus("Could not find ${pc.name} via mDNS. Check Wi-Fi or update IP manually.")
+                }
+            }
+        }
+    }
+
+    private fun startBiometricAction(isLock: Boolean) {
         val pc = loadPairedPc()
         if (pc == null) {
             setStatus("Pair your PC first.")
@@ -254,16 +343,39 @@ class MainActivity : AppCompatActivity() {
 
         setStatus("Requesting challenge from ${pc.name}…")
         io.execute {
-            val challengeRes = UnlockClient.requestChallenge(pc)
+            var activePc = pc
+            var challengeRes = UnlockClient.requestChallenge(activePc)
+            if (challengeRes.isFailure) {
+                val triedHost = activePc.host
+                runOnUiThread { setStatus("PC not at $triedHost; searching Wi-Fi via mDNS…") }
+                val discovered = MdnsDiscovery.findPc(this, activePc.fingerprint)
+                if (discovered != null && (discovered.host != activePc.host || discovered.port != activePc.port)) {
+                    val updatedPc = activePc.copy(host = discovered.host, port = discovered.port)
+                    activePc = updatedPc
+                    savePairedPc(updatedPc)
+                    runOnUiThread {
+                        hostInput.setText(updatedPc.host)
+                        portInput.setText(updatedPc.port.toString())
+                        refreshPairedState()
+                    }
+                    challengeRes = UnlockClient.requestChallenge(updatedPc)
+                }
+            }
+            val finalPc = activePc
             challengeRes.onFailure { err ->
-                runOnUiThread { setStatus("PC unreachable: ${err.message}") }
+                runOnUiThread {
+                    closeAfterAction = false
+                    setStatus("PC unreachable: ${err.message}")
+                }
             }.onSuccess { nonce ->
-                runOnUiThread { promptBiometric(pc, nonce) }
+                runOnUiThread { promptBiometric(finalPc, nonce, isLock) }
             }
         }
     }
 
-    private fun promptBiometric(pc: PairedPc, nonce: ByteArray) {
+    private fun promptBiometric(pc: PairedPc, nonce: ByteArray, isLock: Boolean) {
+        val verb = if (isLock) "Lock" else "Unlock"
+        val verbPast = if (isLock) "Locked" else "Unlocked"
         val sig = try {
             BiometricKeyManager.initSignatureForBiometricPrompt()
         } catch (e: Exception) {
@@ -277,44 +389,52 @@ class MainActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     val authedSig = result.cryptoObject?.signature ?: return
-                    setStatus("Fingerprint verified! Unlocking ${pc.name}…")
+                    setStatus("Fingerprint verified! ${verb}ing ${pc.name}…")
                     io.execute {
                         try {
                             authedSig.update(nonce)
                             val signed = authedSig.sign()
-                            UnlockClient.submitSignedUnlock(pc, nonce, signed)
+                            val submitRes = if (isLock) {
+                                UnlockClient.submitSignedLock(pc, nonce, signed)
+                            } else {
+                                UnlockClient.submitSignedUnlock(pc, nonce, signed)
+                            }
+                            submitRes
                                 .onSuccess {
                                     runOnUiThread {
-                                        setStatus("Unlocked ${pc.name}!")
-                                        if (closeAfterUnlock) {
-                                            closeAfterUnlock = false
-                                            Toast.makeText(this@MainActivity, "Unlocked ${pc.name}!", Toast.LENGTH_SHORT).show()
+                                        setStatus("$verbPast ${pc.name}!")
+                                        if (closeAfterAction) {
+                                            closeAfterAction = false
+                                            Toast.makeText(this@MainActivity, "$verbPast ${pc.name}!", Toast.LENGTH_SHORT).show()
                                             finish()
                                         }
                                     }
                                 }
                                 .onFailure { err ->
                                     runOnUiThread {
-                                        closeAfterUnlock = false
-                                        setStatus("Unlock failed: ${err.message}")
+                                        closeAfterAction = false
+                                        setStatus("$verb failed: ${err.message}")
                                     }
                                 }
                         } catch (e: Exception) {
-                            runOnUiThread { setStatus("Signing error: ${e.message}") }
+                            runOnUiThread {
+                                closeAfterAction = false
+                                setStatus("Signing error: ${e.message}")
+                            }
                         }
                     }
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    closeAfterUnlock = false
+                    closeAfterAction = false
                     setStatus("Cancelled: $errString")
                 }
             }
         )
 
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock ${pc.name}")
-            .setSubtitle("Verify your fingerprint to sign the Windows unlock challenge")
+            .setTitle("$verb ${pc.name}")
+            .setSubtitle("Verify your fingerprint to sign the Windows ${verb.lowercase()} challenge")
             .setNegativeButtonText("Cancel")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build()
